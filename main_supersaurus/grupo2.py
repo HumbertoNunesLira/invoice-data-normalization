@@ -81,13 +81,15 @@ MODELOS = {
                "env": "GOOGLE_API_KEY", "execucoes": 1, "execucoes_referencia": 3},
     "gpt": {"nome": "GPT-5.4-mini", "provedor": "openai", "modelo": "gpt-5.4-mini",
             "env": "OPENAI_API_KEY", "base_url": None, "json_object": False, "extra_body": None,
-            "execucoes": 3, "execucoes_referencia": 5},
+            "execucoes": 3, "execucoes_referencia": 3},
     "deepseek": {"nome": "DeepSeek V4 Flash", "provedor": "openai", "modelo": "deepseek-v4-flash",
                  "env": "DEEPSEEK_API_KEY", "base_url": "https://api.deepseek.com", "json_object": True,
-                 "extra_body": {"thinking": {"type": "disabled"}}, "execucoes": 3, "execucoes_referencia": 5},
+                 "extra_body": {"thinking": {"type": "disabled"}}, "execucoes": 3, "execucoes_referencia": 3},
 }
 # "execucoes" = execuções de cada variante da ablação; "execucoes_referencia" = execuções
 # da rodada completa (referência), usadas também para medir a instabilidade de hoje.
+# Referência fixada em 3 execuções para os três modelos (mesmo número de agosto). GPT e DeepSeek
+# chegaram a ter 5 execuções da referência rodadas; as r4/r5 seguem em dados/grupo2/, mas fora da análise.
 EXECUCOES_DIRETA = 3
 
 _HASH_SUFFIX = re.compile(r"\s*#[a-z0-9]{4,}\s*$", re.I)
@@ -108,6 +110,35 @@ def load_pairs() -> pd.DataFrame:
     df["a_clean"] = [strip_hash(t) for t in df["title_a"]]
     df["b_clean"] = [strip_hash(t) for t in df["title_b"]]
     return df
+
+
+# Lote de 5 títulos que o filtro de conteúdo do Gemini bloqueou (início 2160, o mesmo em todas as
+# execuções de agosto e novembro). Os 5 pares com algum desses títulos (linhas 1092–1096, todos com
+# rótulo 0) ficam fora da avaliação de TODOS os modelos e métodos, para que todos sejam avaliados nos
+# mesmos 1.195 pares. Eles continuam nos CSVs e no conjunto anotado de 1.200 pares; as partições da
+# validação cruzada e o bootstrap seguem sorteados sobre os 1.200 pares — um par excluído apenas não
+# conta como VP, FP, FN nem VN (parâmetro ``avaliar`` das funções abaixo).
+TITULOS_BLOQUEADOS = frozenset({
+    "Notebook Dell Inspiron I5 4gb 750gb",
+    "Suporte Chão P/papel Premium Arthi Arthi",
+    "Jogo De Chaves Combinada 15 Peças Tramontina Pro Multiuso",
+    "Colete Infantil Menino Preto",
+    "Atacado Produtos Eróticos Gel Lubrificante Sex Shop",
+})
+
+
+def par_excluido(title_a: str, title_b: str) -> bool:
+    """True se o par tem algum título do lote bloqueado (fora da avaliação)."""
+    return strip_hash(title_a) in TITULOS_BLOQUEADOS or strip_hash(title_b) in TITULOS_BLOQUEADOS
+
+
+def mascara_avaliacao(df: pd.DataFrame) -> np.ndarray:
+    """Máscara booleana dos pares avaliados (False nos pares do lote bloqueado)."""
+    return np.array([not par_excluido(a, b) for a, b in zip(df["title_a"], df["title_b"])])
+
+
+def _mascara(avaliar, n: int) -> np.ndarray:
+    return np.ones(n, bool) if avaliar is None else np.asarray(avaliar, bool)
 
 
 def unique_titles(df: pd.DataFrame) -> list[str]:
@@ -462,7 +493,7 @@ def sem_limpeza(raw: dict) -> dict:
 def montar_pares(df: pd.DataFrame, raw: dict[str, dict], pos: bool) -> pd.DataFrame:
     """Mesmo schema de dados/pairs_normalized.csv (Passo 6 do classifier_api)."""
     limpo = {t: (clean_llm_output(j) if pos else sem_limpeza(j)) for t, j in raw.items()}
-    canon = {t: build_canonical_name(c) if c else "" for t, c in limpo.items()}
+    canon = {t: build_canonical_name(c, limpar=pos) if c else "" for t, c in limpo.items()}
     out = df[["title_a", "title_b", "label"]].copy()
     out["item_a_normalized"] = [canon.get(t, "") for t in df["a_clean"]]
     out["item_b_normalized"] = [canon.get(t, "") for t in df["b_clean"]]
@@ -609,24 +640,62 @@ def _f1(tp, fp, fn):
     return np.where(d > 0, 2 * tp / np.maximum(d, 1e-12), 0.0)
 
 
-def f1_boot(y, preds: list, cid: np.ndarray, n: int = 10000, seed: int = 42) -> tuple[float, np.ndarray]:
-    """(F1 observado, distribuição bootstrap) da MÉDIA do F1 de várias execuções.
+def _linhas_pred(preds: list) -> tuple[np.ndarray, np.ndarray]:
+    """Empilha as predições: cada item é um vetor (uma execução) ou uma matriz
+    (repetições da validação cruzada × pares). Devolve (matriz de linhas, execução de
+    cada linha), para que a média seja primeiro dentro da execução e depois entre execuções."""
+    blocos = [np.atleast_2d(np.asarray(p)) for p in preds]
+    return np.vstack(blocos), np.repeat(np.arange(len(blocos)), [len(b) for b in blocos])
 
-    Mesma semente e mesmo nº de clusters => mesmos pesos em toda chamada, então
-    qualquer contraste entre distribuições (Δ, diferença de diferenças) é pareado.
+
+def metricas_boot(y, preds: list, cid: np.ndarray, n: int = 10000, seed: int = 42,
+                  chunk: int = 1000, avaliar: np.ndarray | None = None) -> dict[str, tuple[float, np.ndarray]]:
+    """{'precision'|'recall'|'f1': (valor observado, distribuição bootstrap)} da MÉDIA entre execuções.
+
+    Cada item de ``preds`` é uma execução: vetor de predições ou matriz (repetições da
+    validação cruzada × pares, ver ``oof_limiar``); a métrica de uma execução-matriz é a
+    média das repetições. Reamostra clusters (multinomial); com ``cid = arange(n_pares)``
+    reamostra pares. Mesma semente e mesmo nº de clusters => mesmos pesos em toda
+    chamada, então qualquer contraste entre distribuições (Δ, diferença de diferenças) é pareado.
+    ``avaliar``: máscara dos pares avaliados; os demais não contam em nenhuma métrica, mas os
+    clusters reamostrados continuam os mesmos.
     """
     y = np.asarray(y)
+    cid = np.asarray(cid)
     k = int(cid.max()) + 1
     rng = np.random.default_rng(seed)
     W = rng.multinomial(k, np.full(k, 1 / k), size=n).astype(float)
-    obs, dist = [], []
-    for p in preds:
-        p = np.asarray(p)
-        c = [np.bincount(cid, weights=m.astype(float), minlength=k)
-             for m in ((y == 1) & (p == 1), (y == 0) & (p == 1), (y == 1) & (p == 0))]
-        obs.append(float(_f1(c[0].sum(), c[1].sum(), c[2].sum())))
-        dist.append(_f1(W @ c[0], W @ c[1], W @ c[2]))
-    return float(np.mean(obs)), np.mean(dist, axis=0)
+    L, ex = _linhas_pred(preds)
+    n_ex = int(ex.max()) + 1
+    peso = (1.0 / np.bincount(ex))[ex] / n_ex                  # média dentro da execução, depois entre execuções
+    um = np.zeros((len(y), k))
+    um[np.arange(len(y)), cid] = 1.0                            # par -> cluster
+    um[~_mascara(avaliar, len(y))] = 0.0                        # par fora da avaliação não conta
+    C = [((L == 1) & (y == 1)) @ um, ((L == 1) & (y == 0)) @ um, ((L == 0) & (y == 1)) @ um]  # (linhas, k)
+
+    def _prf(tp, fp, fn):
+        P = np.where(tp + fp > 0, tp / np.maximum(tp + fp, 1e-12), 0.0)
+        R = np.where(tp + fn > 0, tp / np.maximum(tp + fn, 1e-12), 0.0)
+        return P, R, _f1(tp, fp, fn)
+
+    obs = [float(v @ peso) for v in _prf(*(c.sum(1) for c in C))]
+    dist = [[], [], []]
+    for i in range(0, n, chunk):
+        Wc = W[i:i + chunk]
+        for j, v in enumerate(_prf(*(Wc @ c.T for c in C))):
+            dist[j].append(v @ peso)
+    return {m: (o, np.concatenate(d)) for m, o, d in zip(("precision", "recall", "f1"), obs, dist)}
+
+
+def f1_boot(y, preds: list, cid: np.ndarray, n: int = 10000, seed: int = 42,
+            avaliar: np.ndarray | None = None) -> tuple[float, np.ndarray]:
+    """(F1 observado, distribuição bootstrap) da MÉDIA do F1 de várias execuções.
+
+    Cada execução pode ser um vetor de predições ou uma matriz de predições fora do
+    fold (``oof_limiar``), cujo F1 é a média das repetições. Pareado entre chamadas
+    (mesma semente e mesmo nº de clusters => mesmos pesos).
+    """
+    return metricas_boot(y, preds, cid, n=n, seed=seed, avaliar=avaliar)["f1"]
 
 
 def ic95(dist: np.ndarray) -> tuple[float, float]:
@@ -644,34 +713,109 @@ def limiar_otimo(y: np.ndarray, sims: np.ndarray, grade: np.ndarray | None = Non
     return float(grade[j]), float(f1[j])
 
 
-def cv_limiar(y: np.ndarray, sims: np.ndarray, cid: np.ndarray, grade: np.ndarray | None = None,
-              bloqueado: np.ndarray | None = None, n_rep: int = 200, k: int = 5, seed: int = 42) -> np.ndarray:
-    """F1 com limiar escolhido só nos folds de treino (folds por cluster, estratificados
-    por clusters positivos). Devolve o F1 de cada repetição."""
-    grade = np.linspace(0, 1, 200) if grade is None else grade
-    y = np.asarray(y)
-    bloq = np.zeros(len(y), bool) if bloqueado is None else np.asarray(bloqueado, bool)
-    P = (sims[None, :] >= grade[:, None]) & ~bloq[None, :]
-    TPm, FPm, FNm = P & (y == 1), P & (y == 0), ~P & (y == 1)
+def _folds_cluster(y: np.ndarray, cid: np.ndarray, n_rep: int, k: int, seed: int):
+    """Fold de cada par em cada repetição: folds por cluster, estratificados por clusters com
+    positivos. Mesma semente -> mesmos folds (é o que torna as comparações pareadas)."""
     pos_c = np.unique(cid[y == 1])
     neg_c = np.setdiff1d(np.unique(cid), pos_c)
     rng = np.random.default_rng(seed)
-    out = []
     for _ in range(n_rep):
         fold_c = np.empty(cid.max() + 1, int)
         for grupo in (pos_c, neg_c):
             g = rng.permutation(grupo)
             fold_c[g] = (np.arange(len(g)) + rng.integers(k)) % k
-        fold = fold_c[cid]
-        tp = fp = fn = 0
+        yield fold_c[cid]
+
+
+def oof_limiar(y: np.ndarray, sims: np.ndarray, cid: np.ndarray, grade: np.ndarray | None = None,
+               bloqueado: np.ndarray | None = None, n_rep: int = 200, k: int = 5,
+               seed: int = 42, avaliar: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Predições com o limiar escolhido só nos folds de treino (validação cruzada repetida).
+
+    Folds por cluster de produto, estratificados por clusters com positivos. Em cada fold, o
+    limiar é o da grade que maximiza o F1 nos outros k−1 folds (empate -> limiar do meio) e
+    é aplicado só ao fold de teste; par bloqueado é sempre não-match. Cada repetição dá uma
+    predição fora do fold para todos os pares.
+
+    Devolve ``(pred, limiar, escolhidos)``: ``pred`` (n_rep, n_pares) int8; ``limiar``
+    (n_rep, n_pares), o limiar aplicado a cada par; ``escolhidos`` (n_rep, k), o limiar de
+    cada fold. Os folds dependem só de ``cid``, ``y``, ``k`` e ``seed``: com a mesma semente,
+    sistemas diferentes avaliados nos mesmos pares usam os mesmos folds (comparação pareada).
+    ``avaliar``: máscara dos pares avaliados; os demais não entram no F1 de treino que escolhe o
+    limiar (os folds não mudam, e a predição deles é devolvida, mas não deve ser contada).
+    """
+    grade = np.linspace(0, 1, 200) if grade is None else np.asarray(grade)
+    y = np.asarray(y)
+    cid = np.asarray(cid)
+    av = _mascara(avaliar, len(y))
+    sims = np.asarray(sims, float)
+    bloq = np.zeros(len(y), bool) if bloqueado is None else np.asarray(bloqueado, bool)
+    P = (sims[None, :] >= grade[:, None]) & ~bloq[None, :]
+    TPm, FPm, FNm = P & (y == 1), P & (y == 0), ~P & (y == 1)
+    pred = np.zeros((n_rep, len(y)), np.int8)
+    limiar = np.zeros((n_rep, len(y)))
+    escolhidos = np.zeros((n_rep, k))
+    for r, fold in enumerate(_folds_cluster(y, cid, n_rep, k, seed)):
         for f in range(k):
-            tr, te = fold != f, fold == f
+            tr, te = (fold != f) & av, fold == f
             f1_tr = _f1(TPm[:, tr].sum(1), FPm[:, tr].sum(1), FNm[:, tr].sum(1))
             emp = np.flatnonzero(f1_tr == f1_tr.max())
             j = emp[len(emp) // 2]
-            tp += TPm[j, te].sum(); fp += FPm[j, te].sum(); fn += FNm[j, te].sum()
-        out.append(float(_f1(tp, fp, fn)))
-    return np.array(out)
+            pred[r, te] = P[j, te]
+            limiar[r, te] = grade[j]
+            escolhidos[r, f] = grade[j]
+    return pred, limiar, escolhidos
+
+
+def oof_limiar_comum(y: np.ndarray, sims: list, cid: np.ndarray, grade: np.ndarray | None = None,
+                     bloqueados: list | None = None, n_rep: int = 200, k: int = 5,
+                     seed: int = 42, avaliar: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Como ``oof_limiar``, mas com UM limiar por fold para várias execuções do mesmo sistema.
+
+    Em cada fold, o limiar é o que maximiza o F1 das execuções juntas nos folds de treino (VP,
+    FP e FN somados sobre as execuções) e é aplicado às predições de teste de todas elas. Assim,
+    diferenças de predição entre execuções vêm só da similaridade/bloqueio de cada uma, não de
+    limiares diferentes. Mesmos folds de ``oof_limiar`` com a mesma semente.
+
+    Devolve ``(pred, escolhidos)``: ``pred`` (n_execuções, n_rep, n_pares) int8; ``escolhidos`` (n_rep, k).
+    """
+    grade = np.linspace(0, 1, 200) if grade is None else np.asarray(grade)
+    y = np.asarray(y)
+    cid = np.asarray(cid)
+    av = _mascara(avaliar, len(y))
+    S = np.asarray(sims, float)                                     # (execuções, pares)
+    B = np.zeros(S.shape, bool) if bloqueados is None else np.asarray(bloqueados, bool)
+    P = (S[:, None, :] >= grade[None, :, None]) & ~B[:, None, :]    # (execuções, grade, pares)
+    TPm, FPm, FNm = P & (y == 1), P & (y == 0), ~P & (y == 1)
+    pred = np.zeros((len(S), n_rep, len(y)), np.int8)
+    escolhidos = np.zeros((n_rep, k))
+    for r, fold in enumerate(_folds_cluster(y, cid, n_rep, k, seed)):
+        for f in range(k):
+            tr, te = (fold != f) & av, fold == f
+            f1_tr = _f1(TPm[:, :, tr].sum((0, 2)), FPm[:, :, tr].sum((0, 2)), FNm[:, :, tr].sum((0, 2)))
+            emp = np.flatnonzero(f1_tr == f1_tr.max())
+            j = emp[len(emp) // 2]
+            pred[:, r, te] = P[:, j, te]
+            escolhidos[r, f] = grade[j]
+    return pred, escolhidos
+
+
+def f1_por_repeticao(y: np.ndarray, pred: np.ndarray, avaliar: np.ndarray | None = None) -> np.ndarray:
+    """F1 de cada linha de uma matriz de predições (repetições × pares), só nos pares avaliados."""
+    av = _mascara(avaliar, len(np.asarray(y)))
+    y = np.asarray(y)[av]
+    P = np.atleast_2d(pred)[:, av]
+    return _f1(((P == 1) & (y == 1)).sum(1), ((P == 1) & (y == 0)).sum(1), ((P == 0) & (y == 1)).sum(1))
+
+
+def cv_limiar(y: np.ndarray, sims: np.ndarray, cid: np.ndarray, grade: np.ndarray | None = None,
+              bloqueado: np.ndarray | None = None, n_rep: int = 200, k: int = 5, seed: int = 42,
+              avaliar: np.ndarray | None = None) -> np.ndarray:
+    """F1 com limiar escolhido só nos folds de treino (ver ``oof_limiar``). Devolve o F1
+    de cada repetição (VP/FP/FN somados nos k folds de teste)."""
+    pred, _, _ = oof_limiar(y, sims, cid, grade=grade, bloqueado=bloqueado, n_rep=n_rep, k=k, seed=seed,
+                            avaliar=avaliar)
+    return f1_por_repeticao(y, pred, avaliar)
 
 
 # ═══════════════════════════════════════════════════════════════════

@@ -110,33 +110,60 @@ def mcnemar(y, pa, pb):
     return dict(only_a=b, only_b=c, p_value=round(min(2 * tail, 1.0), 6))
 
 
+GRADE_PONDERADA = np.round(np.arange(0.80, 0.98 + 1e-9, 0.02), 2)   # mesma grade do benchmark.ipynb (4c)
+GRADE_BASE = np.linspace(0, 1, 200)                                  # mesma grade do baseline.ipynb
+N_REP_CV, K_FOLDS_CV, SEED_CV = 200, 5, 42
+
+
 def tabela_significancia() -> list[dict]:
-    dfs = {m: pd.read_csv(DADOS / f) for m, f in MODELOS.items()}
-    base = pd.read_csv(DADOS / "baseline_predictions.csv")
+    """Gemini (ponderada) contra os outros métodos, execução 1, com o limiar de TODOS os métodos
+    escolhido por validação cruzada (benchmark.ipynb, Seção 4c): 200 repetições × 5 folds por
+    cluster, limiar escolhido só nos folds de treino, mesmos folds para todos. Não usa mais a
+    coluna weighted_pred (0,90 fixo) nem o limiar ótimo do TF-IDF, ambos escolhidos olhando
+    estes mesmos pares.
+
+    ΔF1: bootstrap pareado por cluster (10.000, seed 42) sobre a média das repetições.
+    McNemar: par a par em cada repetição (mesmos folds); contagens = médias, p = mediana.
+    """
+    _sys.path.insert(0, str(REPO / "main_supersaurus"))
+    import grupo2 as g2  # noqa: E402
+
+    dfs = {m: pd.read_csv(DADOS / f, encoding="utf-8-sig") for m, f in MODELOS.items()}
+    base = pd.read_csv(DADOS / "baseline_predictions.csv", encoding="utf-8-sig")
     ref = dfs["Gemini 3.1 Flash-Lite"]
     y = ref["label"].values
     cid = _clusters(ref["title_a"], ref["title_b"], y)
+    assert (base["label"].values == y).all() and (base["title_a"].values == ref["title_a"].values).all()
 
-    preds = {f"{m} (Weighted)": d["weighted_pred"].values for m, d in dfs.items()}
-    preds["TF-IDF palavra"] = base["pred_tfidf_word"].values
-    preds["TF-IDF caractere"] = base["pred_tfidf_char"].values
+    oof = lambda s, grade: g2.oof_limiar(y, np.asarray(s, float), cid, grade=grade,
+                                         n_rep=N_REP_CV, k=K_FOLDS_CV, seed=SEED_CV)[0]
+    # string_similarity = similaridade da regra ponderada, já zerada nos pares bloqueados
+    # (predict_weighted, Seção 6 do benchmark.ipynb); conferido: dá as mesmas predições da Seção 10.
+    preds = {f"{m} (Weighted)": oof(d["string_similarity"], GRADE_PONDERADA) for m, d in dfs.items()}
+    preds["TF-IDF palavra"] = oof(base["sim_tfidf_word"], GRADE_BASE)
+    preds["TF-IDF caractere"] = oof(base["sim_tfidf_char"], GRADE_BASE)
 
     a = "Gemini 3.1 Flash-Lite (Weighted)"
+    fa, da = g2.f1_boot(y, [preds[a]], cid)
     linhas = []
     for b_name, pb in preds.items():
         if b_name == a:
             continue
-        r = paired_bootstrap(y, preds[a], pb, cid)
-        m = mcnemar(y, preds[a], pb)
+        fb, db = g2.f1_boot(y, [pb], cid)
+        lo, hi = g2.ic95(da - db)
+        mc = [mcnemar(y, preds[a][r], pb[r]) for r in range(N_REP_CV)]
+        p = float(np.median([m["p_value"] for m in mc]))
         linhas.append(dict(
             metodo_a=a, metodo_b=b_name,
-            f1_a=r["f1_a"], f1_b=r["f1_b"],
-            delta_f1_pp=round(r["delta_f1"] * 100, 1),
-            ci95_lo_pp=round(r["ci_lo"] * 100, 1), ci95_hi_pp=round(r["ci_hi"] * 100, 1),
-            bootstrap_significativo=r["significativo"],
-            mcnemar_so_a_acerta=m["only_a"], mcnemar_so_b_acerta=m["only_b"],
-            mcnemar_p=m["p_value"], mcnemar_significativo=m["p_value"] < 0.05,
-            n_pares=len(y), n_positivos=int(y.sum()), n_clusters=r["n_clusters"],
+            limiar=f"validação cruzada ({N_REP_CV} repetições × {K_FOLDS_CV} folds por cluster)",
+            f1_a=round(fa, 4), f1_b=round(fb, 4),
+            delta_f1_pp=round((fa - fb) * 100, 1),
+            ci95_lo_pp=round(lo * 100, 1), ci95_hi_pp=round(hi * 100, 1),
+            bootstrap_significativo=bool(lo > 0),
+            mcnemar_so_a_acerta=round(float(np.mean([m["only_a"] for m in mc])), 1),
+            mcnemar_so_b_acerta=round(float(np.mean([m["only_b"] for m in mc])), 1),
+            mcnemar_p=round(p, 6), mcnemar_significativo=p < 0.05,
+            n_pares=len(y), n_positivos=int(y.sum()), n_clusters=int(cid.max()) + 1,
         ))
     return linhas
 

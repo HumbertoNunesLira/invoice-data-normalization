@@ -186,11 +186,12 @@ na bibliografia** (Li et al. 2020 e Zhang et al. 2025), sem experimento novo.
 O TF-IDF hoje é um baseline **mais forte do que a tabela antiga sugeria**, mas
 com o pipeline corrigido a diferença para o Gemini (Weighted) **é** estatisticamente
 significativa (ver seção 3 abaixo — atualizado, isso mudou desde a rodada anterior).
-Ainda assim, `baseline.ipynb` (célula 9) registra que os limiares 0,608 e 0,8241
-foram escolhidos varrendo os rótulos do próprio conjunto de teste, enquanto o exact
-match do TAIL não tem limiar ajustável — ou seja, a comparação já favorece o
-baseline nesse sentido específico. Vale declarar isso como limitação mesmo com o
-resultado significativo: fortalece a honestidade da seção.
+**Atualizado:** os limiares não são mais escolhidos varrendo os rótulos do próprio
+conjunto de teste. Tanto o TF-IDF (`baseline.ipynb`, seção 4) quanto a variante
+ponderada do TAIL (antes com 0,90 fixo) usam limiar escolhido por **validação cruzada**
+(200 repetições × 5 folds por cluster de produto, limiar escolhido só nos folds de
+treino, mesmos folds para todos; `benchmark.ipynb`, Seção 4c). Os números abaixo e o
+`T3` já estão nessa base.
 
 ---
 
@@ -219,25 +220,26 @@ than model design"*.
 
 ### O que nós reportamos, e por que complementa
 
-Nossos números, recalculados com **bootstrap pareado por cluster** (10.000
-reamostragens, seed 42) e **McNemar exato** — tabela completa em `T3`:
+Nossos números (execução 1, limiar de todos os métodos por validação cruzada),
+recalculados com **bootstrap pareado por cluster** (10.000 reamostragens, seed 42)
+e **McNemar exato** par a par em cada repetição (mediana do p) — tabela completa em `T3`:
 
 | Comparação | ΔF1 | IC95% | McNemar |
 |---|---|---|---|
-| Gemini − DeepSeek | **+34,0 pp** | [+21,1, +48,5] | p ≈ 0 |
-| Gemini − GPT-5.4-mini | +33,6 pp | [+16,8, +52,4] | p = 1,9e-05 |
-| Gemini − TF-IDF palavra | +18,7 pp | **[+1,1, +37,3]** | p = 0,0037 |
-| Gemini − TF-IDF caractere | +23,5 pp | **[+5,6, +43,4]** | p = 0,0118 |
+| Gemini − DeepSeek | **+35,2 pp** | [+22,1, +49,3] | p ≈ 0 |
+| Gemini − GPT-5.4-mini | +29,8 pp | [+14,0, +46,7] | p = 2e-06 |
+| Gemini − TF-IDF palavra | +22,1 pp | **[+4,6, +40,4]** | p = 0,0015 |
+| Gemini − TF-IDF caractere | +26,1 pp | **[+9,3, +43,9]** | p = 0,0005 |
 
 Atualizado após as correções de pipeline (fix de quantidade implícita, reversão
-de regras de prompt que causaram regressão, threshold realinhado) — as quatro
+de regras de prompt que causaram regressão) e com limiar por validação cruzada — as quatro
 comparações agora são estatisticamente significativas, incluindo as duas de
 TF-IDF, que antes não eram (ver "Duas cautelas" abaixo, item 1 revisado).
 
 **O eixo da complementaridade, ancorado em número:** entre os dois modelos
 proprietários promptados que eles avaliam, a diferença é **3,5 pp** (87,4 → 83,9).
 Nós fixamos dataset, prompt e esquema de campos, variamos apenas o fornecedor
-dentro da mesma faixa de custo, e observamos **34,0 pp** (Gemini vs DeepSeek).
+dentro da mesma faixa de custo, e observamos **35,2 pp** (Gemini vs DeepSeek, execução 1; 29,5 pp na média das 3 execuções).
 Eles variam escala e classe de modelo entre datasets; nós isolamos o fornecedor
 num único dataset em português. São eixos distintos, e o nosso é o que decide
 implantação.
