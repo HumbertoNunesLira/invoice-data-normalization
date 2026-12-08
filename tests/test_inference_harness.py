@@ -25,6 +25,7 @@ from inference_harness.backends import Backend
 from inference_harness.normalization import (
     build_canonical_name,
     build_match_key,
+    clean_canonical_name,
     clean_llm_output,
     normalized_weighted_distance,
     parse_llm_json,
@@ -193,3 +194,17 @@ def test_pairwise_csv_aceito_pelo_pairwise_f1(tmp_path):
 
     res = run_pairwise(str(out_csv), str(tmp_path / "pairwise_results.json"))
     assert res["metrics"]["n_pairs"] == 2
+
+
+def test_clean_canonical_name_virgula_e_hifen():
+    assert clean_canonical_name("trimpot 3386f, 500k - 25") == "trimpot 3386f 500k - 25"
+    assert clean_canonical_name("teclado sx-2, 2-a") == "teclado sx2 2a"
+    assert clean_canonical_name("cabo usb - 2 m") == "cabo usb - 2 m"   # separador " - " da quantidade fica
+    s = "nvr ecd, 8 canais, 4k, poe"
+    assert clean_canonical_name(clean_canonical_name(s)) == clean_canonical_name(s)
+
+
+def test_build_canonical_name_limpa_so_com_pos():
+    c = {"tipo_produto": "teclado", "modelo": "sx-2", "outros_atributos": "2.5"}
+    assert build_canonical_name(c) == "teclado sx2 2.5"
+    assert build_canonical_name(c, limpar=False) == "teclado sx-2, 2.5"

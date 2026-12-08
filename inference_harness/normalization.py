@@ -470,8 +470,37 @@ def build_match_key(cleaned_json: dict) -> str:
     return " | ".join(p for p in parts if p)
 
 
-def build_canonical_name(cleaned_json: dict) -> str:
-    """Formato display: ${nome} ${marca} ${cor} ${outros} - ${quantidade} ${unidade}"""
+_RE_VIRGULA_DIGITO = re.compile(r",\s*(\d)")
+_RE_HIFEN_LETRA_DIGITO = re.compile(r"([a-zA-Z])-(\d)")
+_RE_HIFEN_DIGITO_LETRA = re.compile(r"(\d)-([a-zA-Z])")
+
+
+def clean_canonical_name(text: str) -> str:
+    """Última etapa do pós-processamento: limpa o nome canônico já montado.
+
+    - remove vírgulas antes de dígitos: 'frontier, 2.5' -> 'frontier 2.5'
+    - remove hifens entre letra e dígito: 'sx-2' -> 'sx2', '2-a' -> '2a'
+
+    Idempotente. Antes rodava só na comparação (``post_normalize`` do
+    benchmark); agora o nome salvo já sai limpo.
+    """
+    text = _RE_VIRGULA_DIGITO.sub(r" \1", text or "")
+    text = _RE_HIFEN_LETRA_DIGITO.sub(r"\1\2", text)
+    text = _RE_HIFEN_DIGITO_LETRA.sub(r"\1\2", text)
+    return _RE_SPACES.sub(" ", text).strip()
+
+
+def build_canonical_name(cleaned_json: dict, limpar: bool = True) -> str:
+    """Formato display: ${nome} ${marca} ${cor} ${outros} - ${quantidade} ${unidade}
+
+    ``limpar=False`` devolve o nome sem ``clean_canonical_name`` (ablação sem
+    pós-processamento).
+    """
+    nome_final = _monta_canonico(cleaned_json)
+    return clean_canonical_name(nome_final) if limpar else nome_final
+
+
+def _monta_canonico(cleaned_json: dict) -> str:
     nome  = cleaned_json.get("tipo_produto") or ""
     marca = cleaned_json.get("marca") or ""
     cor   = cleaned_json.get("cor") or ""
