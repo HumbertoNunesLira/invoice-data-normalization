@@ -110,14 +110,14 @@ def mcnemar(y, pa, pb):
     return dict(only_a=b, only_b=c, p_value=round(min(2 * tail, 1.0), 6))
 
 
-GRADE_PONDERADA = np.round(np.arange(0.80, 0.98 + 1e-9, 0.02), 2)   # mesma grade do benchmark.ipynb (4c)
+GRADE_PONDERADA = np.round(np.arange(0.80, 0.98 + 1e-9, 0.02), 2)   # mesma grade do benchmark.ipynb (Seção 1.2)
 GRADE_BASE = np.linspace(0, 1, 200)                                  # mesma grade do baseline.ipynb
 N_REP_CV, K_FOLDS_CV, SEED_CV = 200, 5, 42
 
 
 def tabela_significancia() -> list[dict]:
     """Gemini (ponderada) contra os outros métodos, execução 1, com o limiar de TODOS os métodos
-    escolhido por validação cruzada (benchmark.ipynb, Seção 4c): 200 repetições × 5 folds por
+    escolhido por validação cruzada (benchmark.ipynb, Seção 1.2): 200 repetições × 5 folds por
     cluster, limiar escolhido só nos folds de treino, mesmos folds para todos. Não usa mais a
     coluna weighted_pred (0,90 fixo) nem o limiar ótimo do TF-IDF, ambos escolhidos olhando
     estes mesmos pares.
@@ -138,7 +138,7 @@ def tabela_significancia() -> list[dict]:
     oof = lambda s, grade: g2.oof_limiar(y, np.asarray(s, float), cid, grade=grade,
                                          n_rep=N_REP_CV, k=K_FOLDS_CV, seed=SEED_CV)[0]
     # string_similarity = similaridade da regra ponderada, já zerada nos pares bloqueados
-    # (predict_weighted, Seção 6 do benchmark.ipynb); conferido: dá as mesmas predições da Seção 10.
+    # (predict_weighted, Seção 1.3 do benchmark.ipynb, que grava a coluna na Seção 3.2).
     preds = {f"{m} (Weighted)": oof(d["string_similarity"], GRADE_PONDERADA) for m, d in dfs.items()}
     preds["TF-IDF palavra"] = oof(base["sim_tfidf_word"], GRADE_BASE)
     preds["TF-IDF caractere"] = oof(base["sim_tfidf_char"], GRADE_BASE)

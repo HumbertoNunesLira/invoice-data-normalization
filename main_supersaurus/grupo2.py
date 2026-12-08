@@ -1,16 +1,16 @@
 """Grupo 2 — experimentos novos com chamadas à API (três modelos).
 
-Usado pelas Seções 11–13 do ``benchmark.ipynb``:
+Usado pelo ``benchmark.ipynb`` (Seções 3.3, 4.2, 8 e 9):
 
-* **11 — Rodadas de hoje: referência + ablação do pipeline**, para Gemini 3.1
+* **Execuções de novembro: referência + ablação do pipeline** (Seções 3.3 e 9), para Gemini 3.1
   Flash-Lite (1 execução, é determinístico), GPT-5.4-mini e DeepSeek V4 Flash
   (3 execuções cada). Variantes: completa (referência), (a) sem pré-normalização,
   (b) sem pós-processamento — derivada do JSON cru da completa, sem chamadas —
   e (c) prompt sem as regras 5 a 9.
-* **12 — Comparação direta**: cada modelo decide, par a par (lotes de 5), se os dois
+* **Comparação direta** (Seção 8): cada modelo decide, par a par (lotes de 5), se os dois
   títulos são o mesmo produto. 3 execuções por modelo. O prompt foi fixado antes de
   qualquer resultado e é idêntico para os três.
-* **13 — Linha de base com embeddings** (local, sem API).
+* **Linha de base com embeddings** (local, sem API; Seção 4.2).
 
 Protocolo de cada modelo = exatamente o do ``classifier_api.ipynb``:
 

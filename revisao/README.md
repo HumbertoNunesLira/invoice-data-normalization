@@ -70,7 +70,7 @@ estava presente na rodada anterior — impacto pequeno e esperado, já que
 **O TAIL empata estatisticamente com o baseline da empresa terceira (0,657 vs 0,652;
 ΔF1 +0,5 pp, IC 95% [−0,3; +1,3]) e fica 2,2 pp atrás do AI-PAVE-Br (IC 95%
 [−2,8; −1,6]) — usando apenas o título.** (ICs: bootstrap sobre itens,
-`benchmark.ipynb`, Seção 10.5.)
+calculados em uma versão anterior do `benchmark.ipynb`; a versão atual, Seção 10, reporta só os valores pontuais.)
 
 O Golden Set publicado traz título e descrição (descrição preenchida em 7.784 dos
 7.890 itens). **Não sabemos qual foi a entrada do sistema deles** — os dados não a
@@ -190,7 +190,7 @@ significativa (ver seção 3 abaixo — atualizado, isso mudou desde a rodada an
 conjunto de teste. Tanto o TF-IDF (`baseline.ipynb`, seção 4) quanto a variante
 ponderada do TAIL (antes com 0,90 fixo) usam limiar escolhido por **validação cruzada**
 (200 repetições × 5 folds por cluster de produto, limiar escolhido só nos folds de
-treino, mesmos folds para todos; `benchmark.ipynb`, Seção 4c). Os números abaixo e o
+treino, mesmos folds para todos; `benchmark.ipynb`, Seção 1.2). Os números abaixo e o
 `T3` já estão nessa base.
 
 ---

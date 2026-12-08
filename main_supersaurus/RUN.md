@@ -8,7 +8,7 @@ Pipeline de normalização de títulos de produtos (e-commerce / NF-e) com LLM, 
 |----------|--------|
 | `attack_augmentation.ipynb` | `data/attack.csv` |
 | `classifier_api.ipynb` | `output/normalized.csv` |
-| `benchmark.ipynb` | `output/normalized.json`, `output/by_attack_type.json` |
+| `benchmark.ipynb` | tabelas e figuras da avaliação do TCC (`output/tcc/`, `figuras_tcc/`); rode `baseline.ipynb` antes |
 
 **Monolítico:** `model_v2_1.ipynb` (tudo em um arquivo)  
 **Legado:** `model_v2.ipynb`
